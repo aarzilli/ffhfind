@@ -29,6 +29,8 @@ import (
 	_ "github.com/mattn/go-sqlite3"
 )
 
+const verbose = false
+
 func main() {
 	if len(os.Args) < 2 || strings.TrimSpace(strings.Join(os.Args[1:], " ")) == "" {
 		fmt.Fprintf(os.Stderr, "usage: %s <natural language query>\n", filepath.Base(os.Args[0]))
@@ -47,7 +49,9 @@ func run(userQuery string) error {
 	if err != nil {
 		return fmt.Errorf("locating Firefox history database: %w", err)
 	}
-	fmt.Fprintf(os.Stderr, "using history database: %s\n", dbPath)
+	if verbose {
+		fmt.Fprintf(os.Stderr, "using history database: %s\n", dbPath)
+	}
 
 	tmpDB, err := copyToTmp(dbPath)
 	if err != nil {
@@ -55,7 +59,7 @@ func run(userQuery string) error {
 	}
 	defer os.Remove(tmpDB)
 
-	db, err := sql.Open("sqlite3", "file:"+tmpDB+"?mode=ro")
+	db, err := sql.Open("sqlite3", "file:"+tmpDB)
 	if err != nil {
 		return fmt.Errorf("opening database: %w", err)
 	}
@@ -70,13 +74,21 @@ func run(userQuery string) error {
 	if err != nil {
 		return err
 	}
-	fmt.Fprintf(os.Stderr, "asking %s to generate SQL...\n", provider.name)
+	if verbose {
+		fmt.Fprintf(os.Stderr, "asking %s to generate SQL...\n", provider.name)
+	}
 
 	sqlQuery, err := provider.generateSQL(userQuery, schema)
 	if err != nil {
 		return fmt.Errorf("generating SQL: %w", err)
 	}
-	fmt.Fprintf(os.Stderr, "generated SQL:\n%s\n", sqlQuery)
+	if verbose {
+		fmt.Fprintf(os.Stderr, "generated SQL:\n%s\n", sqlQuery)
+	}
+
+	if err := recordHistory(userQuery, provider.name, sqlQuery); err != nil {
+		fmt.Fprintf(os.Stderr, "warning: could not record history: %v\n", err)
+	}
 
 	cols, rows, err := runQuery(db, sqlQuery)
 	if err != nil {
@@ -87,12 +99,50 @@ func run(userQuery string) error {
 	if err != nil {
 		return fmt.Errorf("writing HTML: %w", err)
 	}
-	fmt.Fprintf(os.Stderr, "results written to: %s\n", htmlPath)
+	if verbose {
+		fmt.Fprintf(os.Stderr, "results written to: %s\n", htmlPath)
+	}
 
 	if err := exec.Command("xdg-open", htmlPath).Start(); err != nil {
 		return fmt.Errorf("opening results with xdg-open: %w", err)
 	}
 	return nil
+}
+
+// recordHistory appends the user's question and the generated SQL to the
+// history database at $HOME/.config/ffhfind.hist, creating it if necessary.
+func recordHistory(userQuery, providerName, sqlQuery string) error {
+	home, err := os.UserHomeDir()
+	if err != nil {
+		return err
+	}
+	dir := filepath.Join(home, ".config")
+	if err := os.MkdirAll(dir, 0o755); err != nil {
+		return err
+	}
+	histPath := filepath.Join(dir, "ffhfind.hist")
+
+	db, err := sql.Open("sqlite3", "file:"+histPath)
+	if err != nil {
+		return err
+	}
+	defer db.Close()
+
+	if _, err := db.Exec(`CREATE TABLE IF NOT EXISTS history (
+		id INTEGER PRIMARY KEY AUTOINCREMENT,
+		created_at TEXT NOT NULL,
+		query TEXT NOT NULL,
+		provider TEXT NOT NULL,
+		sql_query TEXT NOT NULL
+	)`); err != nil {
+		return err
+	}
+
+	_, err = db.Exec(
+		`INSERT INTO history (created_at, query, provider, sql_query) VALUES (?, ?, ?, ?)`,
+		time.Now().Format(time.RFC3339), userQuery, providerName, sqlQuery,
+	)
+	return err
 }
 
 // findPlacesDB returns the path to places.sqlite for the default Firefox
