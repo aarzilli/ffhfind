@@ -35,17 +35,20 @@ const verbose = false
 
 func main() {
 	if len(os.Args) < 2 || strings.TrimSpace(strings.Join(os.Args[1:], " ")) == "" {
-		fmt.Fprintf(os.Stderr, "usage: %s <natural language query>\n", filepath.Base(os.Args[0]))
+		printHelp()
 		os.Exit(2)
 	}
-	if os.Args[1] == "hist" {
+	switch os.Args[1] {
+	case "help", "-h", "-help", "--help":
+		printHelp()
+
+	case "hist":
 		if err := showHistory(strings.TrimSpace(strings.Join(os.Args[2:], " "))); err != nil {
 			fmt.Fprintf(os.Stderr, "error: %v\n", err)
 			os.Exit(1)
 		}
-		return
-	}
-	if os.Args[1] == "run" {
+
+	case "run":
 		n, err := strconv.Atoi(strings.TrimSpace(strings.Join(os.Args[2:], " ")))
 		if err != nil {
 			fmt.Fprintf(os.Stderr, "usage: %s run <history id>\n", filepath.Base(os.Args[0]))
@@ -55,15 +58,33 @@ func main() {
 			fmt.Fprintf(os.Stderr, "error: %v\n", err)
 			os.Exit(1)
 		}
-		return
-	}
 
-	query := strings.Join(os.Args[1:], " ")
-
-	if err := run(query); err != nil {
-		fmt.Fprintf(os.Stderr, "error: %v\n", err)
-		os.Exit(1)
+	default:
+		if err := run(strings.Join(os.Args[1:], " ")); err != nil {
+			fmt.Fprintf(os.Stderr, "error: %v\n", err)
+			os.Exit(1)
+		}
 	}
+}
+
+// printHelp writes a succinct usage summary to stdout.
+func printHelp() {
+	prog := filepath.Base(os.Args[0])
+	fmt.Printf(`%s - query your Firefox history with natural language
+
+Usage:
+  %s <question>     Ask a question; an LLM turns it into SQL, runs it against
+                    your Firefox history and opens the results in a browser.
+  %s hist           Show the 10 most recent queries from the history.
+  %s hist <text>    Show past queries whose question contains <text>.
+  %s run <id>       Re-run the SQL query stored under history entry <id>.
+  %s help           Show this help.
+
+History is kept in $HOME/.config/ffhfind.hist.
+
+An LLM API key is required; the first one found is used:
+  ANTHROPIC_API_KEY, OPENAI_API_KEY, MISTRAL_API_KEY.
+`, prog, prog, prog, prog, prog, prog)
 }
 
 func run(userQuery string) error {
