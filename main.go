@@ -23,6 +23,7 @@ import (
 	"os/exec"
 	"path/filepath"
 	"regexp"
+	"strconv"
 	"strings"
 	"text/tabwriter"
 	"time"
@@ -44,6 +45,18 @@ func main() {
 		}
 		return
 	}
+	if os.Args[1] == "run" {
+		n, err := strconv.Atoi(strings.TrimSpace(strings.Join(os.Args[2:], " ")))
+		if err != nil {
+			fmt.Fprintf(os.Stderr, "usage: %s run <history id>\n", filepath.Base(os.Args[0]))
+			os.Exit(2)
+		}
+		if err := runStoredQuery(n); err != nil {
+			fmt.Fprintf(os.Stderr, "error: %v\n", err)
+			os.Exit(1)
+		}
+		return
+	}
 
 	query := strings.Join(os.Args[1:], " ")
 
@@ -54,25 +67,11 @@ func main() {
 }
 
 func run(userQuery string) error {
-	dbPath, err := findPlacesDB()
+	db, cleanup, err := openPlacesDB()
 	if err != nil {
-		return fmt.Errorf("locating Firefox history database: %w", err)
+		return err
 	}
-	if verbose {
-		fmt.Fprintf(os.Stderr, "using history database: %s\n", dbPath)
-	}
-
-	tmpDB, err := copyToTmp(dbPath)
-	if err != nil {
-		return fmt.Errorf("copying database: %w", err)
-	}
-	defer os.Remove(tmpDB)
-
-	db, err := sql.Open("sqlite3", "file:"+tmpDB)
-	if err != nil {
-		return fmt.Errorf("opening database: %w", err)
-	}
-	defer db.Close()
+	defer cleanup()
 
 	schema, err := readSchema(db)
 	if err != nil {
@@ -99,6 +98,60 @@ func run(userQuery string) error {
 		fmt.Fprintf(os.Stderr, "warning: could not record history: %v\n", err)
 	}
 
+	return runAndShow(db, userQuery, sqlQuery)
+}
+
+// runStoredQuery re-runs the SQL query stored in history entry n against the
+// Firefox history database and displays the results.
+func runStoredQuery(n int) error {
+	userQuery, sqlQuery, err := historyEntry(n)
+	if err != nil {
+		return err
+	}
+	if verbose {
+		fmt.Fprintf(os.Stderr, "re-running history entry %d:\n  Q: %s\n  SQL: %s\n", n, userQuery, sqlQuery)
+	}
+
+	db, cleanup, err := openPlacesDB()
+	if err != nil {
+		return err
+	}
+	defer cleanup()
+
+	return runAndShow(db, userQuery, sqlQuery)
+}
+
+// openPlacesDB copies the Firefox history database to /tmp and opens it. The
+// returned cleanup func closes the connection and removes the temp copy.
+func openPlacesDB() (*sql.DB, func(), error) {
+	dbPath, err := findPlacesDB()
+	if err != nil {
+		return nil, nil, fmt.Errorf("locating Firefox history database: %w", err)
+	}
+	if verbose {
+		fmt.Fprintf(os.Stderr, "using history database: %s\n", dbPath)
+	}
+
+	tmpDB, err := copyToTmp(dbPath)
+	if err != nil {
+		return nil, nil, fmt.Errorf("copying database: %w", err)
+	}
+
+	db, err := sql.Open("sqlite3", "file:"+tmpDB)
+	if err != nil {
+		os.Remove(tmpDB)
+		return nil, nil, fmt.Errorf("opening database: %w", err)
+	}
+	cleanup := func() {
+		db.Close()
+		os.Remove(tmpDB)
+	}
+	return db, cleanup, nil
+}
+
+// runAndShow executes sqlQuery against db, renders the results as HTML and
+// opens them with xdg-open.
+func runAndShow(db *sql.DB, userQuery, sqlQuery string) error {
 	cols, rows, err := runQuery(db, sqlQuery)
 	if err != nil {
 		return fmt.Errorf("running query: %w", err)
@@ -161,6 +214,30 @@ func recordHistory(userQuery, providerName, sqlQuery string) error {
 		time.Now().Format(time.RFC3339), userQuery, providerName, sqlQuery,
 	)
 	return err
+}
+
+// historyEntry returns the stored question and SQL query for the history entry
+// with the given rowid.
+func historyEntry(n int) (userQuery, sqlQuery string, err error) {
+	histPath, err := histDBPath()
+	if err != nil {
+		return "", "", err
+	}
+	if _, err := os.Stat(histPath); err != nil {
+		return "", "", fmt.Errorf("no history yet")
+	}
+
+	db, err := sql.Open("sqlite3", "file:"+histPath+"?mode=ro")
+	if err != nil {
+		return "", "", err
+	}
+	defer db.Close()
+
+	err = db.QueryRow(`SELECT query, sql_query FROM history WHERE rowid = ?`, n).Scan(&userQuery, &sqlQuery)
+	if err == sql.ErrNoRows {
+		return "", "", fmt.Errorf("no history entry with id %d", n)
+	}
+	return userQuery, sqlQuery, err
 }
 
 // showHistory prints history entries to stdout. With an empty search it shows
