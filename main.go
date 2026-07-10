@@ -415,7 +415,7 @@ func pickProvider() (*provider, error) {
 		return &provider{name: "Anthropic", generateSQL: anthropicGenerate(k)}, nil
 	}
 	if k := os.Getenv("OPENAI_API_KEY"); k != "" {
-		return &provider{name: "OpenAI", generateSQL: openAICompatGenerate(k, "https://api.openai.com/v1/chat/completions", envOr("OPENAI_MODEL", "gpt-4o"))}, nil
+		return &provider{name: "OpenAI", generateSQL: openAICompatGenerate(k, "https://api.openai.com/v1/chat/completions", envOr("OPENAI_MODEL", "gpt-5-mini"))}, nil
 	}
 	if k := os.Getenv("MISTRAL_API_KEY"); k != "" {
 		return &provider{name: "Mistral", generateSQL: openAICompatGenerate(k, "https://api.mistral.ai/v1/chat/completions", envOr("MISTRAL_MODEL", "mistral-large-latest"))}, nil
