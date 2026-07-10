@@ -476,7 +476,7 @@ func openAICompatGenerate(key, url, model string) func(string, string) (string, 
 	return func(userQuery, schema string) (string, error) {
 		reqBody := map[string]any{
 			"model":       model,
-			"temperature": 0,
+			"temperature": 1,
 			"messages": []map[string]string{
 				{"role": "user", "content": buildPrompt(userQuery, schema)},
 			},
