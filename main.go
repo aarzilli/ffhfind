@@ -24,6 +24,7 @@ import (
 	"path/filepath"
 	"regexp"
 	"strings"
+	"text/tabwriter"
 	"time"
 
 	_ "github.com/mattn/go-sqlite3"
@@ -36,6 +37,14 @@ func main() {
 		fmt.Fprintf(os.Stderr, "usage: %s <natural language query>\n", filepath.Base(os.Args[0]))
 		os.Exit(2)
 	}
+	if os.Args[1] == "hist" {
+		if err := showHistory(strings.TrimSpace(strings.Join(os.Args[2:], " "))); err != nil {
+			fmt.Fprintf(os.Stderr, "error: %v\n", err)
+			os.Exit(1)
+		}
+		return
+	}
+
 	query := strings.Join(os.Args[1:], " ")
 
 	if err := run(query); err != nil {
@@ -109,18 +118,27 @@ func run(userQuery string) error {
 	return nil
 }
 
-// recordHistory appends the user's question and the generated SQL to the
-// history database at $HOME/.config/ffhfind.hist, creating it if necessary.
-func recordHistory(userQuery, providerName, sqlQuery string) error {
+// histDBPath returns the path to the history database, creating its parent
+// directory if necessary.
+func histDBPath() (string, error) {
 	home, err := os.UserHomeDir()
 	if err != nil {
-		return err
+		return "", err
 	}
 	dir := filepath.Join(home, ".config")
 	if err := os.MkdirAll(dir, 0o755); err != nil {
+		return "", err
+	}
+	return filepath.Join(dir, "ffhfind.hist"), nil
+}
+
+// recordHistory appends the user's question and the generated SQL to the
+// history database at $HOME/.config/ffhfind.hist, creating it if necessary.
+func recordHistory(userQuery, providerName, sqlQuery string) error {
+	histPath, err := histDBPath()
+	if err != nil {
 		return err
 	}
-	histPath := filepath.Join(dir, "ffhfind.hist")
 
 	db, err := sql.Open("sqlite3", "file:"+histPath)
 	if err != nil {
@@ -143,6 +161,63 @@ func recordHistory(userQuery, providerName, sqlQuery string) error {
 		time.Now().Format(time.RFC3339), userQuery, providerName, sqlQuery,
 	)
 	return err
+}
+
+// showHistory prints history entries to stdout. With an empty search it shows
+// the 10 most recent entries; otherwise it shows entries whose question
+// contains search as a substring (case-insensitive), most recent first.
+func showHistory(search string) error {
+	histPath, err := histDBPath()
+	if err != nil {
+		return err
+	}
+	if _, err := os.Stat(histPath); err != nil {
+		fmt.Println("no history yet")
+		return nil
+	}
+
+	db, err := sql.Open("sqlite3", "file:"+histPath+"?mode=ro")
+	if err != nil {
+		return err
+	}
+	defer db.Close()
+
+	var rows *sql.Rows
+	if search == "" {
+		rows, err = db.Query(`SELECT rowid, created_at, query
+			FROM history ORDER BY id DESC LIMIT 10`)
+	} else {
+		rows, err = db.Query(`SELECT rowid, created_at, query
+			FROM history WHERE query LIKE '%' || ? || '%'
+			ORDER BY id DESC`, search)
+	}
+	if err != nil {
+		return err
+	}
+	defer rows.Close()
+
+	tw := tabwriter.NewWriter(os.Stdout, 0, 4, 2, ' ', 0)
+	n := 0
+	for rows.Next() {
+		var rowId int
+		var createdAt, query string
+		if err := rows.Scan(&rowId, &createdAt, &query); err != nil {
+			return err
+		}
+		date, _, _ := strings.Cut(createdAt, "T")
+		fmt.Fprintf(tw, "%d\t%s\t%s\n", rowId, date, query)
+		n++
+	}
+	if err := rows.Err(); err != nil {
+		return err
+	}
+	if err := tw.Flush(); err != nil {
+		return err
+	}
+	if n == 0 {
+		fmt.Println("no matching history entries")
+	}
+	return nil
 }
 
 // findPlacesDB returns the path to places.sqlite for the default Firefox
